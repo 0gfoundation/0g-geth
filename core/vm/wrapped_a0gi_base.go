@@ -7,6 +7,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
+	"github.com/ethereum/go-ethereum/core/vm/precompiles"
 	wrappeda0gibase "github.com/ethereum/go-ethereum/core/vm/precompiles/wrapped_a0gi_base"
 	"github.com/holiman/uint256"
 	"github.com/vmihailenco/msgpack/v5"
@@ -47,7 +48,8 @@ func (w *WrappedA0giBasePrecompile) Abi() *abi.ABI {
 func (w *WrappedA0giBasePrecompile) IsTx(method string) bool {
 	switch method {
 	case WrappedA0GIBaseFunctionMint,
-		WrappedA0GIBaseFunctionBurn:
+		WrappedA0GIBaseFunctionBurn,
+		WrappedA0GIBaseFunctionSetMinterCap:
 		return true
 	default:
 		return false
@@ -126,9 +128,17 @@ func (w *WrappedA0giBasePrecompile) getWA0GI() common.Address {
 	return common.HexToAddress("0x1cd0690ff9a693f5ef2dd976660a8dafc81a109c")
 }
 
+// saturateUint256 caps v at the largest uint256.
+func saturateUint256(v *big.Int) *big.Int {
+	if v.Cmp(abi.MaxUint256) > 0 {
+		return new(big.Int).Set(abi.MaxUint256)
+	}
+	return v
+}
+
 func (w *WrappedA0giBasePrecompile) GetWA0GI(_ *EVM, method *abi.Method, args []interface{}) ([]byte, error) {
 	if len(args) != 0 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 
 	return method.Outputs.Pack(w.getWA0GI())
@@ -163,7 +173,7 @@ func (w *WrappedA0giBasePrecompile) getMinterSupply(evm *EVM, account common.Add
 
 func (w *WrappedA0giBasePrecompile) MinterSupply(evm *EVM, method *abi.Method, args []interface{}) ([]byte, error) {
 	if len(args) != 1 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	account := args[0].(common.Address)
 	supply, err := w.getMinterSupply(evm, account)
@@ -180,7 +190,7 @@ func (w *WrappedA0giBasePrecompile) Mint(
 	args []interface{},
 ) ([]byte, error) {
 	if len(args) != 2 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	minter := args[0].(common.Address)
 	amount := args[1].(*big.Int)
@@ -195,7 +205,7 @@ func (w *WrappedA0giBasePrecompile) Mint(
 		return nil, err
 	}
 	// check & update mint supply
-	supply.Supply.Add(supply.Supply, amount)
+	supply.Supply = saturateUint256(new(big.Int).Add(supply.Supply, amount))
 	if supply.Supply.Cmp(supply.Cap) > 0 {
 		return nil, wrappeda0gibase.ErrInsufficientMintCap
 	}
@@ -215,7 +225,7 @@ func (w *WrappedA0giBasePrecompile) Burn(
 	args []interface{},
 ) ([]byte, error) {
 	if len(args) != 2 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	minter := args[0].(common.Address)
 	amount := args[1].(*big.Int)
@@ -235,7 +245,11 @@ func (w *WrappedA0giBasePrecompile) Burn(
 		return nil, wrappeda0gibase.ErrInsufficientMintSupply
 	}
 	// transfer from wa0gi contract address & burn
-	evm.StateDB.SubBalance(wa0gi, uint256.MustFromBig(amount), tracing.BalanceIncreaseWA0GIMint)
+	burned := uint256.MustFromBig(amount)
+	if evm.StateDB.GetBalance(wa0gi).Lt(burned) {
+		return nil, ErrInsufficientBalance
+	}
+	evm.StateDB.SubBalance(wa0gi, burned, tracing.BalanceIncreaseWA0GIMint)
 	// update supply
 	if err = w.setMinterSupply(evm, minter, supply); err != nil {
 		return nil, err
@@ -267,7 +281,7 @@ func (w *WrappedA0giBasePrecompile) SetMinterCap(
 	args []interface{},
 ) ([]byte, error) {
 	if len(args) != 3 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	minter := args[0].(common.Address)
 	cap := args[1].(*big.Int)
@@ -287,6 +301,7 @@ func (w *WrappedA0giBasePrecompile) SetMinterCap(
 	if supply.Supply.Cmp(big.NewInt(0)) < 0 {
 		supply.Supply = big.NewInt(0)
 	}
+	supply.Supply = saturateUint256(supply.Supply)
 	supply.Cap = cap
 	supply.InitialSupply = initialSupply
 

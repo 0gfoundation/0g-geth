@@ -8,6 +8,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	wrappeda0gibase "github.com/ethereum/go-ethereum/core/vm/precompiles/wrapped_a0gi_base"
 	"github.com/ethereum/go-ethereum/params"
@@ -382,6 +383,9 @@ func (s *WrappedA0giBaseTestSuite) TestBurn() {
 			s.Assert().NoError(err)
 			_, err = s.runTx(input, agency, 10000000, uint256.NewInt(0), false)
 			s.Assert().NoError(err)
+
+			// Burned tokens are taken from the balance of the WA0GI contract.
+			s.statedb.AddBalance(s.wa0gibase.getWA0GI(), uint256.NewInt(1e18), tracing.BalanceChangeUnspecified)
 
 			if tc.isSenderWA0GI {
 				_, err = s.runTx(tc.malleate(), s.wa0gibase.getWA0GI(), 10000000, uint256.NewInt(0), false)

@@ -96,7 +96,8 @@ func (d *DASignersPrecompile) IsTx(method string) bool {
 	switch method {
 	case DASignersFunctionUpdateSocket,
 		DASignersFunctionRegisterSigner,
-		DASignersFunctionRegisterNextEpoch:
+		DASignersFunctionRegisterNextEpoch,
+		DASignersFunctionMakeEpoch:
 		return true
 	default:
 		return false
@@ -211,7 +212,7 @@ func (d *DASignersPrecompile) MakeEpoch(
 	args []interface{},
 ) ([]byte, error) {
 	if len(args) != 0 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	params := d.params()
 	epoch := d.epochNumber(evm)
@@ -300,6 +301,16 @@ func (d *DASignersPrecompile) setSigner(evm *EVM, signer dasigners.IDASignersSig
 	return nil
 }
 
+// uint64Arg converts a uint256 argument to uint64. Values that do not fit are
+// rejected rather than truncated.
+func uint64Arg(arg interface{}) (uint64, error) {
+	v := arg.(*big.Int)
+	if !v.IsUint64() {
+		return 0, precompiles.ErrInvalidInput
+	}
+	return v.Uint64(), nil
+}
+
 func (d *DASignersPrecompile) getRegistry() common.Address {
 	// This is a upgradeable contract deployed in Beacon-Proxy pattern in three raw transaction:
 	// raw tx params:
@@ -324,13 +335,16 @@ func (d *DASignersPrecompile) RegisterSigner(
 	args []interface{},
 ) ([]byte, error) {
 	if len(args) != 2 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	signer := args[0].(dasigners.IDASignersSignerDetail)
 	signature := dasigners.SerializeG1(args[1].(dasigners.BN254G1Point))
 	// validation
 	if contract.caller != d.getRegistry() {
 		return nil, precompiles.ErrSenderNotRegistry
+	}
+	if len(signer.Socket) > dasigners.MaxSocketLength {
+		return nil, dasigners.ErrSocketTooLong
 	}
 	// execute
 	// validate sender
@@ -392,7 +406,7 @@ func (d *DASignersPrecompile) RegisterNextEpoch(
 	args []interface{},
 ) ([]byte, error) {
 	if len(args) != 3 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	account := args[0].(common.Address)
 	signature := dasigners.SerializeG1(args[1].(dasigners.BN254G1Point))
@@ -432,12 +446,15 @@ func (d *DASignersPrecompile) UpdateSocket(
 	args []interface{},
 ) ([]byte, error) {
 	if len(args) != 1 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	socket := args[0].(string)
 	// validation
 	if contract.caller != evm.Origin {
 		return nil, precompiles.ErrSenderNotOrigin
+	}
+	if len(socket) > dasigners.MaxSocketLength {
+		return nil, dasigners.ErrSocketTooLong
 	}
 	// execute
 	signer, found, err := d.getSigner(evm, contract.caller)
@@ -483,7 +500,7 @@ func (d *DASignersPrecompile) epochNumber(evm *EVM) uint64 {
 
 func (d *DASignersPrecompile) EpochNumber(evm *EVM, method *abi.Method, args []interface{}) ([]byte, error) {
 	if len(args) != 0 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	return method.Outputs.Pack(big.NewInt(int64(d.epochNumber(evm))))
 }
@@ -494,9 +511,12 @@ func (d *DASignersPrecompile) quorumCount(evm *EVM, epochNumber uint64) uint64 {
 
 func (d *DASignersPrecompile) QuorumCount(evm *EVM, method *abi.Method, args []interface{}) ([]byte, error) {
 	if len(args) != 1 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
-	epochNumber := args[0].(*big.Int).Uint64()
+	epochNumber, err := uint64Arg(args[0])
+	if err != nil {
+		return nil, err
+	}
 	return method.Outputs.Pack(big.NewInt(int64(d.quorumCount(evm, epochNumber))))
 }
 
@@ -516,7 +536,7 @@ func (d *DASignersPrecompile) getSigner(evm *EVM, account common.Address) (dasig
 
 func (d *DASignersPrecompile) GetSigner(evm *EVM, method *abi.Method, args []interface{}) ([]byte, error) {
 	if len(args) != 1 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	accounts := args[0].([]common.Address)
 	signers := make([]dasigners.IDASignersSignerDetail, len(accounts))
@@ -535,7 +555,7 @@ func (d *DASignersPrecompile) GetSigner(evm *EVM, method *abi.Method, args []int
 
 func (d *DASignersPrecompile) IsSigner(evm *EVM, method *abi.Method, args []interface{}) ([]byte, error) {
 	if len(args) != 1 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	account := args[0].(common.Address)
 	_, found, err := d.getSigner(evm, account)
@@ -559,10 +579,13 @@ func (d *DASignersPrecompile) getVotes(evm *EVM, epoch uint64, account common.Ad
 
 func (d *DASignersPrecompile) RegisteredEpoch(evm *EVM, method *abi.Method, args []interface{}) ([]byte, error) {
 	if len(args) != 2 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
 	account := args[0].(common.Address)
-	epoch := args[1].(*big.Int).Uint64()
+	epoch, err := uint64Arg(args[1])
+	if err != nil {
+		return nil, err
+	}
 	_, found := d.getRegistration(evm, epoch, account)
 	return method.Outputs.Pack(found)
 }
@@ -585,10 +608,16 @@ func (d *DASignersPrecompile) getQuorum(evm *EVM, epochNumber uint64, quorumId u
 
 func (d *DASignersPrecompile) GetQuorum(evm *EVM, method *abi.Method, args []interface{}) ([]byte, error) {
 	if len(args) != 2 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
-	epochNumber := args[0].(*big.Int).Uint64()
-	quorumId := args[1].(*big.Int).Uint64()
+	epochNumber, err := uint64Arg(args[0])
+	if err != nil {
+		return nil, err
+	}
+	quorumId, err := uint64Arg(args[1])
+	if err != nil {
+		return nil, err
+	}
 	quorum, err := d.getQuorum(evm, epochNumber, quorumId)
 	if err != nil {
 		return nil, err
@@ -598,10 +627,16 @@ func (d *DASignersPrecompile) GetQuorum(evm *EVM, method *abi.Method, args []int
 
 func (d *DASignersPrecompile) GetQuorumRow(evm *EVM, method *abi.Method, args []interface{}) ([]byte, error) {
 	if len(args) != 3 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
-	epochNumber := args[0].(*big.Int).Uint64()
-	quorumId := args[1].(*big.Int).Uint64()
+	epochNumber, err := uint64Arg(args[0])
+	if err != nil {
+		return nil, err
+	}
+	quorumId, err := uint64Arg(args[1])
+	if err != nil {
+		return nil, err
+	}
 	rowIndex := args[2].(uint32)
 	quorum, err := d.getQuorum(evm, epochNumber, quorumId)
 	if err != nil {
@@ -654,10 +689,16 @@ func (d *DASignersPrecompile) getAggPkG1(
 
 func (d *DASignersPrecompile) GetAggPkG1(evm *EVM, method *abi.Method, args []interface{}) ([]byte, error) {
 	if len(args) != 3 {
-		return nil, ErrExecutionReverted
+		return nil, precompiles.ErrInvalidInput
 	}
-	epochNumber := args[0].(*big.Int).Uint64()
-	quorumId := args[1].(*big.Int).Uint64()
+	epochNumber, err := uint64Arg(args[0])
+	if err != nil {
+		return nil, err
+	}
+	quorumId, err := uint64Arg(args[1])
+	if err != nil {
+		return nil, err
+	}
 	quorumBitmap := args[2].([]byte)
 	aggPkG1, total, hit, err := d.getAggPkG1(evm, epochNumber, quorumId, quorumBitmap)
 	if err != nil {
