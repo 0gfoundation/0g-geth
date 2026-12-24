@@ -11,4 +11,5 @@ var (
 	ErrInvalidSender              = errors.New("invalid sender")
 	ErrSignerExists               = errors.New("signer exists")
 	ErrInvalidSignature           = errors.New("invalid signature")
+	ErrSocketTooLong              = errors.New("socket too long")
 )

@@ -7,6 +7,9 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
+// MaxSocketLength is the maximum length of a signer socket in bytes.
+const MaxSocketLength = 96
+
 type BN254G1Point = struct {
 	X *big.Int "json:\"X\""
 	Y *big.Int "json:\"Y\""

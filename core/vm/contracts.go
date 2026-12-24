@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm/precompiles"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/crypto/blake2b"
 	"github.com/ethereum/go-ethereum/crypto/bn256"
@@ -91,21 +92,25 @@ func InitializeStatefulPrecompileCall(
 	args []interface{},
 	err error,
 ) {
-	// parse input
+	// Failures below are precompile errors rather than reverts: like any other failed
+	// precompile call, they consume all the gas supplied to the call.
 	if len(contract.Input) < 4 {
-		return nil, nil, ErrExecutionReverted
+		return nil, nil, precompiles.ErrInvalidInput
 	}
 	method, err = p.Abi().MethodById(contract.Input[:4])
 	if err != nil {
-		return nil, nil, ErrExecutionReverted
+		return nil, nil, precompiles.ErrInvalidInput
 	}
 	args, err = method.Inputs.Unpack(contract.Input[4:])
 	if err != nil {
-		return nil, nil, ErrExecutionReverted
+		return nil, nil, precompiles.ErrInvalidInput
+	}
+	if !hasCanonicalWords(method.Inputs, contract.Input[4:]) {
+		return nil, nil, precompiles.ErrInvalidInput
 	}
 	// readonly check
 	if readonly && p.IsTx(method.Name) {
-		return nil, nil, ErrExecutionReverted
+		return nil, nil, ErrWriteProtection
 	}
 	// Set code to a non-empty value to prevent it from being cleared by stateDB during commit() or finalise()
 	if !readonly && bytes.Equal(crypto.Keccak256Hash(evm.StateDB.GetCode(p.Address())).Bytes(), types.EmptyCodeHash.Bytes()) {
