@@ -104,6 +104,45 @@ func TestPrecompileStaticContext(t *testing.T) {
 	require.NotEmpty(t, evm.StateDB.GetCode(testDASigners))
 }
 
+// Stateful precompiles are read-only when called via delegatecall or callcode.
+func TestPrecompileDelegateCallReadOnly(t *testing.T) {
+	da, w0g := NewDASignersPrecompile(), NewWrappedA0giBasePrecompile()
+	for name, call := range map[string]func(evm *EVM, caller, to common.Address, input []byte) (uint64, error){
+		"callcode": func(evm *EVM, caller, to common.Address, input []byte) (uint64, error) {
+			_, gas, err := evm.CallCode(caller, to, input, 2_000_000, new(uint256.Int))
+			return gas, err
+		},
+		"delegatecall": func(evm *EVM, caller, to common.Address, input []byte) (uint64, error) {
+			_, gas, err := evm.DelegateCall(caller, testCaller, to, input, 2_000_000, new(uint256.Int))
+			return gas, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evm := newPrecompileTestEVM(t)
+
+			makeEpoch, err := da.abi.Pack("makeEpoch")
+			require.NoError(t, err)
+			gas, err := call(evm, testCaller, testDASigners, makeEpoch)
+			require.ErrorIs(t, err, ErrWriteProtection)
+			require.Zero(t, gas)
+			require.Zero(t, da.epochNumber(evm))
+
+			setMinterCap, err := w0g.abi.Pack("setMinterCap", testCaller, big.NewInt(10), big.NewInt(5))
+			require.NoError(t, err)
+			gas, err = call(evm, w0g.getAgency(), testW0GBase, setMinterCap)
+			require.ErrorIs(t, err, ErrWriteProtection)
+			require.Zero(t, gas)
+
+			epochNumber, err := da.abi.Pack("epochNumber")
+			require.NoError(t, err)
+			gas, err = call(evm, testCaller, testDASigners, epochNumber)
+			require.NoError(t, err)
+			require.EqualValues(t, 2_000_000-DASignersRequiredGasBasic[DASignersFunctionEpochNumber], gas)
+			require.Empty(t, evm.StateDB.GetCode(testDASigners))
+		})
+	}
+}
+
 func TestBurnExceedingContractBalance(t *testing.T) {
 	w0g := NewWrappedA0giBasePrecompile()
 	evm := newPrecompileTestEVM(t)

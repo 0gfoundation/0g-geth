@@ -286,9 +286,10 @@ func (evm *EVM) CallCode(caller common.Address, addr common.Address, input []byt
 	}
 	var snapshot = evm.StateDB.Snapshot()
 
-	// It is allowed to call precompiles, even via delegatecall
+	// It is allowed to call precompiles, even via callcode. Stateful precompiles always
+	// operate on their own storage, which callcode must not modify, so they run read-only.
 	if p, isPrecompile := evm.precompile(addr); isPrecompile {
-		ret, gas, err = RunPrecompiledContract(evm, p, caller, input, gas, value, evm.interpreter.readOnly, evm.Config.Tracer)
+		ret, gas, err = RunPrecompiledContract(evm, p, caller, input, gas, value, true, evm.Config.Tracer)
 	} else {
 		// Initialise a new contract and set the code that is to be used by the EVM.
 		// The contract is a scoped environment for this execution context only.
@@ -329,11 +330,12 @@ func (evm *EVM) DelegateCall(originCaller common.Address, caller common.Address,
 	}
 	var snapshot = evm.StateDB.Snapshot()
 
-	// It is allowed to call precompiles, even via delegatecall
+	// It is allowed to call precompiles, even via delegatecall. Stateful precompiles always
+	// operate on their own storage, which delegatecall must not modify, so they run read-only.
 	if p, isPrecompile := evm.precompile(addr); isPrecompile {
 		// The caller seen by the precompile is the caller of the current frame, as for
 		// any other code executed via delegatecall.
-		ret, gas, err = RunPrecompiledContract(evm, p, originCaller, input, gas, value, evm.interpreter.readOnly, evm.Config.Tracer)
+		ret, gas, err = RunPrecompiledContract(evm, p, originCaller, input, gas, value, true, evm.Config.Tracer)
 	} else {
 		// Initialise a new contract and make initialise the delegate values
 		//
